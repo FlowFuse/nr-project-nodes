@@ -65,7 +65,7 @@ describe('project-link node', function () {
                 trace: sinon.fake(() => { console.trace(...arguments) }) // eslint-disable-line no-console
             },
             nodes: {
-                createNode: function (node, config) {
+                createNode (node, config) {
                     return node
                 },
                 // RED.nodes.registerType('project link in', ProjectLinkInNode, {
@@ -1004,7 +1004,7 @@ describe('project-link node', function () {
                 env.mqttStub.subscribe.args[0][0].should.equal(`ff/v1/${TEAM_ID}/p/${PROJECT_ID}/in/some/topic/device-1/status`)
             })
             it('should still listen on a topic that was entered', function () {
-                const { env } = create('project link in', { topic: 'a/b' })
+                const { env } = create('project link in', { project: PROJECT_ID, topic: 'a/b' })
                 env.mqttStub.subscribe.args[0][0].should.equal(`ff/v1/${TEAM_ID}/p/${PROJECT_ID}/in/a/b`)
             })
             for (const [name, topic] of [
@@ -1214,6 +1214,268 @@ describe('project-link node', function () {
                 onMessage(`ff/v1/${TEAM_ID}/p/${PROJECT_ID}/res/x/y`, response, { properties: { correlationData: Buffer.from(eventId) } })
                 send.calledOnce.should.be.true()
                 send.args[0][0].should.have.property('payload', 'reply')
+            })
+            describe('functions in a msg', function () {
+                const deliver = (env, eventId, body, topic = `ff/v1/${TEAM_ID}/p/${PROJECT_ID}/res/x/y`) => {
+                    const onMessage = env.mqttStub.on.args.find(args => args[0] === 'message')[1]
+                    onMessage(topic, Buffer.from(JSON.stringify(body)), { properties: { correlationData: Buffer.from(eventId) } })
+                }
+                const call = async (msg, config = {}) => {
+                    const { env, node, nodeEvents } = create('project link call', { project: OTHER_ID, topicType: 'msg', topic: 'topic', ...config })
+                    const send = sinon.fake()
+                    await nodeEvents.input({ topic: 'x/y', ...msg }, send, sinon.fake())
+                    const sent = JSON.parse(env.mqttStub.publish.args[0][1])
+                    return { env, node, send, sent, eventId: sent.projectLink.callStack[0].eventId }
+                }
+
+                it('sends a placeholder in place of a function', async function () {
+                    const fn = function () { return 1 }
+                    const { sent, eventId } = await call({ fn, nested: { list: [fn] } })
+                    sent.fn.should.equal(`FN:${eventId}:0`)
+                    sent.nested.list[0].should.equal(`FN:${eventId}:1`)
+                    JSON.stringify(sent).should.not.containEql('return 1')
+                })
+                it('restores a function, as the same reference, when the response returns it unchanged', async function () {
+                    const fn = function () { return 1 }
+                    const { env, send, eventId } = await call({ fn })
+                    deliver(env, eventId, { payload: 'reply', fn: `FN:${eventId}:0`, projectLink: {} })
+                    send.calledOnce.should.be.true()
+                    send.args[0][0].fn.should.equal(fn)
+                })
+                it('ignores a function definition in the response to a call', async function () {
+                    global.__projectLinkFnRan = false
+                    const { env, send, eventId } = await call({ payload: 'test' })
+                    deliver(env, eventId, {
+                        payload: { type: 'function', data: '(function () { global.__projectLinkFnRan = true; return 1 })()' },
+                        projectLink: {}
+                    })
+                    send.calledOnce.should.be.true()
+                    global.__projectLinkFnRan.should.be.false()
+                    send.args[0][0].payload.should.not.be.a.Function()
+                    delete global.__projectLinkFnRan
+                })
+                it('ignores a function definition received by a project link in node', async function () {
+                    global.__projectLinkFnRan = false
+                    const { env, node } = create('project link in', { topic: 'a/b' })
+                    await new Promise(resolve => setImmediate(resolve)) // let the node subscribe
+                    const onMessage = env.mqttStub.on.args.find(args => args[0] === 'message')[1]
+                    const body = { payload: { type: 'function', data: '(function () { global.__projectLinkFnRan = true })()' } }
+                    onMessage(`ff/v1/${TEAM_ID}/p/${PROJECT_ID}/in/a/b`, Buffer.from(JSON.stringify(body)), { properties: { subscriptionIdentifier: 1, userProperties: { _projectID: OTHER_ID } } })
+                    node.receive.calledOnce.should.be.true()
+                    node.receive.args[0][0].payload.should.not.be.a.Function()
+                    global.__projectLinkFnRan.should.be.false()
+                    delete global.__projectLinkFnRan
+                })
+                it('leaves functions that the other end swapped as placeholder strings', async function () {
+                    const paid = () => 'paid'
+                    const closeAccount = () => 'close'
+                    const { env, send, sent, eventId } = await call({ paid, closeAccount })
+                    sent.should.containEql({ paid: `FN:${eventId}:0`, closeAccount: `FN:${eventId}:1` })
+                    deliver(env, eventId, { paid: `FN:${eventId}:1`, closeAccount: `FN:${eventId}:0`, projectLink: {} })
+                    const msg = send.args[0][0]
+                    msg.paid.should.equal(`FN:${eventId}:1`)
+                    msg.closeAccount.should.equal(`FN:${eventId}:0`)
+                })
+                it('leaves a function that was moved or copied to another property as a placeholder string', async function () {
+                    const a = () => 'a'
+                    const { env, send, sent, eventId } = await call({ a })
+                    sent.a.should.equal(`FN:${eventId}:0`)
+                    deliver(env, eventId, { a: `FN:${eventId}:0`, copy: `FN:${eventId}:0`, nested: { a: `FN:${eventId}:0` }, projectLink: {} })
+                    const msg = send.args[0][0]
+                    msg.a.should.equal(a)
+                    msg.copy.should.equal(`FN:${eventId}:0`)
+                    msg.nested.a.should.equal(`FN:${eventId}:0`)
+                })
+                it('leaves functions swapped between same-named properties at different depths as placeholder strings', async function () {
+                    const first = () => 'first'
+                    const second = () => 'second'
+                    const { env, send, sent, eventId } = await call({ a: { cb: first }, b: { cb: second } })
+                    sent.should.containEql({ a: { cb: `FN:${eventId}:0` }, b: { cb: `FN:${eventId}:1` } })
+                    deliver(env, eventId, { a: { cb: `FN:${eventId}:1` }, b: { cb: `FN:${eventId}:0` }, projectLink: {} })
+                    // ensure functions signatures swapped on the remote end are not restored to the swapped functions (alterations should not be restored!)
+                    const msg = send.args[0][0]
+                    msg.a.cb.should.equal(`FN:${eventId}:1`)
+                    msg.b.cb.should.equal(`FN:${eventId}:0`)
+                })
+                it('leaves placeholder look-alikes added by the other end as strings', async function () {
+                    const fn = () => 1
+                    const { env, send, sent, eventId } = await call({ fn })
+                    const lookalike = `FN:${eventId}:0`
+                    sent.fn.should.equal(lookalike)
+                    deliver(env, eventId, { fn: lookalike, added: lookalike, list: [lookalike], nested: { fn: lookalike }, other: `FN:${eventId}:1`, foreign: 'FN:other:0', bare: 'FN:', projectLink: {} })
+                    const msg = send.args[0][0]
+                    msg.fn.should.equal(fn)
+                    msg.added.should.equal(lookalike)
+                    msg.list[0].should.equal(lookalike)
+                    msg.nested.fn.should.equal(lookalike)
+                    msg.other.should.equal(`FN:${eventId}:1`)
+                    msg.foreign.should.equal('FN:other:0')
+                    msg.bare.should.equal('FN:')
+                })
+                it('leaves a placeholder look-alike as a string when no functions were sent', async function () {
+                    const { env, send, eventId } = await call({ payload: 'test' })
+                    deliver(env, eventId, { payload: `FN:${eventId}:0`, projectLink: {} })
+                    send.args[0][0].payload.should.equal(`FN:${eventId}:0`)
+                })
+                it('restores a function in an object in an array', async function () {
+                    const fn = () => 1
+                    const other = () => 2
+                    const { env, send, sent, eventId } = await call({ list: [{ id: 1 }, { id: 2, cb: fn, deep: [[{ cb: other }]] }] })
+                    deliver(env, eventId, { ...sent, projectLink: {} })
+                    const msg = send.args[0][0]
+                    msg.list[1].cb.should.equal(fn)
+                    msg.list[1].deep[0][0].cb.should.equal(other)
+                    msg.list[0].should.eql({ id: 1 })
+                })
+                it('restores a function in the value of a Map entry, directly or in an object', async function () {
+                    const value = () => 'value'
+                    const inObject = () => 'object'
+                    const { env, send, sent, eventId } = await call({ map: new Map([['first', 1], ['fn', value], ['obj', { cb: inObject, n: 1 }]]) })
+                    deliver(env, eventId, { ...sent, projectLink: {} })
+                    const map = send.args[0][0].map
+                    map.should.be.instanceOf(Map)
+                    ;[...map.keys()].should.eql(['first', 'fn', 'obj'])
+                    map.get('first').should.equal(1)
+                    map.get('fn').should.equal(value)
+                    map.get('obj').cb.should.equal(inObject)
+                })
+                it('restores a function in the key of a Map entry, directly or in an object', async function () {
+                    const key = () => 'key'
+                    const inKey = () => 'in key'
+                    const objectKey = { cb: inKey }
+                    const { env, send, sent, eventId } = await call({ map: new Map([['first', 1], [key, 'a'], [objectKey, 'b'], ['last', 2]]) })
+                    deliver(env, eventId, { ...sent, projectLink: {} })
+                    const map = send.args[0][0].map
+                    const keys = [...map.keys()]
+                    keys.should.have.length(4)
+                    keys[0].should.equal('first')
+                    keys[1].should.equal(key)
+                    keys[2].cb.should.equal(inKey)
+                    keys[3].should.equal('last')
+                    map.get(key).should.equal('a')
+                    map.get('last').should.equal(2)
+                })
+                it('restores functions in a Set, directly or in an object, in their order', async function () {
+                    const item = () => 'item'
+                    const inObject = () => 'object'
+                    const { env, send, sent, eventId } = await call({ set: new Set(['first', item, { cb: inObject }, 'last']) })
+                    deliver(env, eventId, { ...sent, projectLink: {} })
+                    const items = [...send.args[0][0].set]
+                    items.should.have.length(4)
+                    items[0].should.equal('first')
+                    items[1].should.equal(item)
+                    items[2].cb.should.equal(inObject)
+                    items[3].should.equal('last')
+                })
+                it('restores a function in a Map in an object in a Set in an array', async function () {
+                    const fn = () => 1
+                    const { env, send, sent, eventId } = await call({ list: [new Set([{ map: new Map([['k', { cb: fn }]]) }])] })
+                    deliver(env, eventId, { ...sent, projectLink: {} })
+                    const [set] = send.args[0][0].list
+                    ;[...set][0].map.get('k').cb.should.equal(fn)
+                })
+                it('leaves Map and Set entries that the other end moved as placeholder strings', async function () {
+                    const a = () => 'a'
+                    const b = () => 'b'
+                    const { env, send, sent, eventId } = await call({ map: new Map([['a', a], ['b', b]]), set: new Set([a, b]) })
+                    sent.map.data.should.eql([['a', `FN:${eventId}:0`], ['b', `FN:${eventId}:1`]])
+                    sent.set.data.should.eql([`FN:${eventId}:2`, `FN:${eventId}:3`])
+                    deliver(env, eventId, {
+                        map: { type: 'Map', data: [['a', `FN:${eventId}:1`], ['b', `FN:${eventId}:0`]] },
+                        set: { type: 'Set', data: [`FN:${eventId}:3`, `FN:${eventId}:2`] },
+                        projectLink: {}
+                    })
+                    const msg = send.args[0][0]
+                    msg.map.get('a').should.equal(`FN:${eventId}:1`)
+                    msg.map.get('b').should.equal(`FN:${eventId}:0`)
+                    ;[...msg.set].should.eql([`FN:${eventId}:3`, `FN:${eventId}:2`])
+                })
+                it('leaves placeholders as strings when the msg is not shaped as it was sent', async function () {
+                    const fn = () => 1
+                    const { env, send, eventId } = await call({ a: { b: { cb: fn } }, map: new Map([['k', fn]]), set: new Set([fn]) })
+                    deliver(env, eventId, {
+                        a: 'not an object',
+                        map: { k: `FN:${eventId}:1` },
+                        set: [`FN:${eventId}:2`],
+                        projectLink: {}
+                    })
+                    const msg = send.args[0][0]
+                    msg.a.should.equal('not an object')
+                    msg.map.should.not.be.instanceOf(Map)
+                    msg.map.k.should.equal(`FN:${eventId}:1`)
+                    msg.set[0].should.equal(`FN:${eventId}:2`)
+                })
+                it('leaves a function of another call as a placeholder string', async function () {
+                    const env = setup()
+                    InstancesApi.InstancesApi = sinon.stub().returns({ getInstances: sinon.stub().resolves({ count: 2, instances }) })
+                    projectLinkPackage(env.RED)
+                    const make = () => {
+                        const events = {}
+                        const node = { on: (event, cb) => { events[event] = cb }, error: sinon.fake(), warn: sinon.fake(), status: sinon.fake(), type: 'project link call' }
+                        env.nodes['project link call'].NodeConstructor.call(node, { project: OTHER_ID, topicType: 'msg', topic: 'topic', timeout: 0.05 })
+                        return events
+                    }
+                    const first = make()
+                    const second = make()
+                    const send = sinon.fake()
+                    await first.input({ topic: 'x/y', fn: () => 'first' }, sinon.fake(), sinon.fake())
+                    await second.input({ topic: 'x/y', payload: 'test' }, send, sinon.fake())
+                    const firstEventId = JSON.parse(env.mqttStub.publish.args[0][1]).projectLink.callStack[0].eventId
+                    const secondEventId = JSON.parse(env.mqttStub.publish.args[1][1]).projectLink.callStack[0].eventId
+                    deliver(env, secondEventId, { fn: `FN:${firstEventId}:0`, projectLink: {} })
+                    send.args[0][0].fn.should.equal(`FN:${firstEventId}:0`)
+                })
+                it('leaves a placeholder on a message that is not a response as a string', async function () {
+                    const env = setup()
+                    InstancesApi.InstancesApi = sinon.stub().returns({ getInstances: sinon.stub().resolves({ count: 2, instances }) })
+                    projectLinkPackage(env.RED)
+                    const events = {}
+                    const callNode = { on: (event, cb) => { events[event] = cb }, error: sinon.fake(), warn: sinon.fake(), status: sinon.fake(), type: 'project link call' }
+                    env.nodes['project link call'].NodeConstructor.call(callNode, { project: OTHER_ID, topicType: 'msg', topic: 'topic', timeout: 0.05 })
+                    const inNode = { on: sinon.fake(), error: sinon.fake(), warn: sinon.fake(), status: sinon.fake(), receive: sinon.fake(), type: 'project link in' }
+                    env.nodes['project link in'].NodeConstructor.call(inNode, { project: PROJECT_ID, topic: 'x/y' })
+                    await new Promise(resolve => setImmediate(resolve)) // let the in node subscribe
+                    await events.input({ topic: 'x/y', fn: () => 1 }, sinon.fake(), sinon.fake())
+                    const eventId = JSON.parse(env.mqttStub.publish.args[0][1]).projectLink.callStack[0].eventId
+                    const onMessage = env.mqttStub.on.args.find(args => args[0] === 'message')[1]
+                    onMessage(`ff/v1/${TEAM_ID}/p/${PROJECT_ID}/in/x/y`, Buffer.from(JSON.stringify({ fn: `FN:${eventId}:0` })), { properties: { subscriptionIdentifier: 1, correlationData: Buffer.from(eventId) } })
+                    inNode.receive.calledOnce.should.be.true()
+                    inNode.receive.args[0][0].fn.should.equal(`FN:${eventId}:0`)
+                })
+                it('leaves the req and res of an http in msg to their own handling, and restores the other functions', async function () {
+                    class IncomingMessage {}
+                    class ServerResponse {}
+                    const req = Object.assign(new IncomingMessage(), { onData: () => 1 })
+                    const res = { _res: Object.assign(new ServerResponse(), { end: () => 2 }), send: () => 3 }
+                    const cb = () => 4
+                    const { env, send, sent, eventId } = await call({ req, res, cb })
+                    sent.should.containEql({ req: `REQ:${eventId}`, res: `RES:${eventId}`, cb: `FN:${eventId}:0` })
+                    deliver(env, eventId, { req: `REQ:${eventId}`, res: `RES:${eventId}`, cb: `FN:${eventId}:0`, projectLink: {} })
+                    const msg = send.args[0][0]
+                    msg.req.should.be.an.Object()
+                    msg.res.should.be.an.Object()
+                    msg.cb.should.equal(cb)
+                })
+                it('drops functions sent by a project link out node', async function () {
+                    const { env, nodeEvents } = create('project link out', { mode: 'link', project: OTHER_ID, topic: 'a/b' })
+                    await nodeEvents.input({ payload: 'test', fn: () => 1, list: [() => 2] }, sinon.fake(), sinon.fake())
+                    const sent = JSON.parse(env.mqttStub.publish.args[0][1])
+                    sent.should.not.have.property('fn')
+                    should(sent.list[0]).be.null()
+                })
+                it('keeps the functions of concurrent calls apart', async function () {
+                    const { env, nodeEvents } = create('project link call', { project: OTHER_ID, topicType: 'msg', topic: 'topic' })
+                    const send = sinon.fake()
+                    const f1 = () => 1
+                    const f2 = () => 2
+                    await nodeEvents.input({ topic: 'x/y', fn: f1 }, send, sinon.fake())
+                    await nodeEvents.input({ topic: 'x/y', fn: f2 }, send, sinon.fake())
+                    const [one, two] = env.mqttStub.publish.args.map(args => JSON.parse(args[1]))
+                    deliver(env, two.projectLink.callStack[0].eventId, { fn: two.fn, projectLink: {} })
+                    deliver(env, one.projectLink.callStack[0].eventId, { fn: one.fn, projectLink: {} })
+                    send.args[0][0].fn.should.equal(f2)
+                    send.args[1][0].fn.should.equal(f1)
+                })
             })
             it('should ignore a response to its call that arrives on another topic', async function () {
                 const { env, nodeEvents } = create('project link call', { project: OTHER_ID, topicType: 'msg', topic: 'topic' })
