@@ -1,5 +1,12 @@
 # CHANGELOG
 
+## [1.0.1](https://github.com/FlowFuse/nr-project-nodes/compare/v1.0.0...v1.0.1) (2026-12-17)
+
+
+### Bug Fixes
+
+* improve the way functions are passed through a project link call ([#330](https://github.com/FlowFuse/nr-project-nodes/issues/330)) ([2deee88](https://github.com/FlowFuse/nr-project-nodes/commit/2deee88f068e626001e76f0de7e23d71901e4423))
+
 ## [1.0.0](https://github.com/FlowFuse/nr-project-nodes/compare/v0.7.9...v1.0.0) (2026-11-12)
 
 ### Features
