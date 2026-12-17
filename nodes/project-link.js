@@ -284,14 +284,84 @@ module.exports = function (RED) {
         return topic
     }
 
-    function jsonReplacer (_key, value) {
+    // Functions are not carried over the link as code.
+    // A link call keeps the functions of the msg it sends in a stash and sends an inert placeholder string in their
+    // place, along with the path each function was at. If a placeholder comes back in the response at that same
+    // path, the original function is put back so that the nodes downstream of the call still see it.
+    const FUNCTION_PLACEHOLDER_PREFIX = 'FN:'
+    /**
+     * A step of a path to a function. A property name or array index is a string. The entries of a Map and the items of
+     * a Set are followed by position as, after transmission, they are no longer reachable by property.
+     * @typedef {string | {entry: number, part: 'key'|'value'} | {item: number}} PathSegment
+     */
+    /** @type {Map<string, {eventId: string, functions: Map<string, {fn: Function, path: PathSegment[]}>}>} stashes of the calls awaiting a response, by eventId */
+    const callFunctionStashes = new Map()
+
+    function createFunctionStash (eventId) {
+        return { eventId, functions: new Map() }
+    }
+
+    function createJsonReplacer (functionStash) {
+        // When there is a stash, remember where each object being serialised is, so the path to a function is known
+        const links = functionStash ? new WeakMap() : null
+        const wrapperKinds = functionStash ? new WeakMap() : null
+        return function jsonReplacer (key, value) {
+            if (typeof value === 'function') {
+                if (!functionStash) {
+                    return undefined // dropped, as JSON.stringify does
+                }
+                const placeholder = `${FUNCTION_PLACEHOLDER_PREFIX}${functionStash.eventId}:${functionStash.functions.size}`
+                functionStash.functions.set(placeholder, { fn: value, path: buildFunctionPath(links, wrapperKinds, this, key) })
+                return placeholder
+            }
+            const replaced = replaceValue(value)
+            if (links && typeof replaced === 'object' && replaced !== null) {
+                links.set(replaced, { holder: this, key })
+                if (replaced !== value && (replaced.type === 'Map' || replaced.type === 'Set')) {
+                    wrapperKinds.set(replaced, replaced.type)
+                }
+            }
+            return replaced
+        }
+    }
+
+    /**
+     * The path from the msg to the function at `key` of `holder`, as it will be found in the msg that is received.
+     * `holder` and the objects above it are what JSON.stringify is serialising, so a Map or Set is the
+     * `{ type, data }` wrapper that replaced it.
+     * @returns {PathSegment[]}
+     */
+    function buildFunctionPath (links, wrapperKinds, holder, key) {
+        const steps = [{ holder, key }]
+        let link = links.get(holder)
+        while (link) {
+            steps.push({ holder: link.holder, key: link.key })
+            link = links.get(link.holder)
+        }
+        steps.reverse()
+        steps.shift() // the step into the msg itself
+        const path = []
+        for (let i = 0; i < steps.length; i++) {
+            const kind = wrapperKinds.get(steps[i].holder)
+            if (kind === 'Set' && steps[i].key === 'data' && steps[i + 1]) {
+                path.push({ item: Number(steps[i + 1].key) })
+                i += 1
+            } else if (kind === 'Map' && steps[i].key === 'data' && steps[i + 2]) {
+                path.push({ entry: Number(steps[i + 1].key), part: steps[i + 2].key === '0' ? 'key' : 'value' })
+                i += 2
+            } else {
+                path.push(steps[i].key)
+            }
+        }
+        return path
+    }
+
+    function replaceValue (value) {
         const wrapper = (type, data) => { return { type, data } }
         if (typeof value === 'undefined') {
             return wrapper('undefined', '')
         } else if (typeof value === 'bigint') {
             return wrapper('bigint', value.toString())
-        } else if (typeof value === 'function') {
-            return wrapper('function', value.toString())
         } else if (typeof value === 'object' && value !== null) {
             // NOTE: Map and Set objects that are built in a function VM do NOT
             // evaluate to true when tested for instanceof Map or Set. Instead
@@ -320,12 +390,69 @@ module.exports = function (RED) {
                 return new Map(value.data)
             } else if (value.type === 'Set') {
                 return new Set(value.data)
-            } else if (value.type === 'function') {
-                // eslint-disable-next-line no-new-func
-                return new Function('return ' + value.data)()
             }
         }
         return value
+    }
+
+    /**
+     * Puts back the functions of a call, in the msg of the response. A function is only put back where it was sent from:
+     * its placeholder must still be at the path it replaced. Placeholders anywhere else, and any other string, are left
+     * as they are. Only the paths of the functions are followed, the msg is not searched.
+     */
+    function restoreFunctions (msg, functionStash) {
+        for (const [placeholder, { fn, path }] of functionStash.functions) {
+            try {
+                replaceAtPath(msg, path, placeholder, fn)
+            } catch (_err) { /* the msg is not shaped as it was sent: leave the placeholder */ }
+        }
+    }
+
+    function replaceAtPath (msg, path, placeholder, fn) {
+        let holder = msg
+        for (let i = 0; i < path.length - 1; i++) {
+            holder = getAtSegment(holder, path[i])
+            if (typeof holder !== 'object' || holder === null) {
+                return
+            }
+        }
+        const segment = path[path.length - 1]
+        if (typeof segment === 'string') {
+            if (typeof holder === 'object' && !(holder instanceof Map) && !(holder instanceof Set) &&
+                Object.hasOwn(holder, segment) && holder[segment] === placeholder) {
+                // defineProperty rather than assignment, so that a property named `__proto__` is not a prototype change
+                Object.defineProperty(holder, segment, { value: fn, writable: true, enumerable: true, configurable: true })
+            }
+        } else if (segment.item !== undefined) {
+            if (holder instanceof Set) {
+                const items = [...holder]
+                if (items[segment.item] === placeholder) {
+                    items[segment.item] = fn
+                    holder.clear()
+                    items.forEach(item => holder.add(item))
+                }
+            }
+        } else if (holder instanceof Map) {
+            const entries = [...holder]
+            const entry = entries[segment.entry]
+            if (entry && entry[segment.part === 'key' ? 0 : 1] === placeholder) {
+                entry[segment.part === 'key' ? 0 : 1] = fn
+                holder.clear()
+                entries.forEach(([k, v]) => holder.set(k, v))
+            }
+        }
+    }
+
+    function getAtSegment (holder, segment) {
+        if (typeof holder !== 'object' || holder === null) {
+            return undefined
+        }
+        if (typeof segment === 'string') {
+            return !(holder instanceof Map) && !(holder instanceof Set) && Object.hasOwn(holder, segment) ? holder[segment] : undefined
+        } else if (segment.item !== undefined) {
+            return holder instanceof Set ? [...holder][segment.item] : undefined
+        }
+        return holder instanceof Map ? [...holder][segment.entry]?.[segment.part === 'key' ? 0 : 1] : undefined
     }
 
     function parseLinkTopic (topic) {
@@ -492,7 +619,14 @@ module.exports = function (RED) {
             // reconstitute the msg from the message
             let err, msg
             try {
+                // a response to a call that sent functions gets them back, from the stash of that call only
+                const isResponse = responseParts[3] === 'p' && responseParts[5]?.startsWith('res')
+                const callEventId = isResponse ? packet.properties?.correlationData?.toString() : undefined
+                const functionStash = callEventId ? callFunctionStashes.get(callEventId) : undefined
                 msg = JSON.parse(message.toString(), jsonReviver)
+                if (functionStash?.functions.size) {
+                    restoreFunctions(msg, functionStash)
+                }
                 const linkTopic = parseLinkTopic(topic)
                 msg.projectLink = {
                     ...msg.projectLink,
@@ -794,7 +928,7 @@ module.exports = function (RED) {
                 }
                 return unsubscribePromise(topic)
             },
-            publish (node, topic, msg, options) {
+            publish (node, topic, msg, options, functionStash) {
                 options = options || {}
                 if (!isValidPublishTopic(topic)) {
                     throw new Error('Invalid topic')
@@ -832,7 +966,7 @@ module.exports = function (RED) {
                         }
                     })
                 }
-                const message = JSON.stringify(msg, jsonReplacer)
+                const message = JSON.stringify(msg, createJsonReplacer(functionStash))
                 return publishPromise(topic, message, pubOptions)
             },
             connect (options) {
@@ -1473,6 +1607,9 @@ module.exports = function (RED) {
                     topic = buildLinkTopic(node, targetId, subTopic, false)
                 }
                 const eventId = crypto.randomBytes(14).toString('hex')
+                // registered before publishing: the response can arrive before the publish has completed
+                const functionStash = createFunctionStash(eventId)
+                callFunctionStashes.set(eventId, functionStash)
                 /** @type {MessageEvent} */
                 const messageEvent = {
                     eventId,
@@ -1524,7 +1661,7 @@ module.exports = function (RED) {
                 }
                 // ↓ Useful for debugging ↓
                 // console.log(`🔗 LINK-CALL PUB ${node.topic}`)
-                await mqtt.publish(node, topic, msg, options)
+                await mqtt.publish(node, topic, msg, options, functionStash)
             } catch (error) {
                 done(error)
             }
@@ -1565,6 +1702,7 @@ module.exports = function (RED) {
                     messageEvent.send(msg)
                     clearTimeout(messageEvent.timeout)
                     delete messageEvents[eventId]
+                    callFunctionStashes.delete(eventId)
                     messageEvent.done()
                 } else {
                     node.send(msg)
@@ -1578,6 +1716,7 @@ module.exports = function (RED) {
             const messageEvent = messageEvents[eventId]
             if (messageEvent) {
                 delete messageEvents[eventId]
+                callFunctionStashes.delete(eventId)
                 const seconds = Math.round(timeout / 100) / 10
                 const target = node.targetName ? `'${node.targetName}'` : `instance ${messageEvent.targetId}`
                 node.error(`timeout after ${seconds}s waiting for a response from ${target} on topic '${messageEvent.subTopic}'. Check that the target instance is running and has a 'project link in' node listening on that topic.`, messageEvent.msg)
