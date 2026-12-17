@@ -660,7 +660,7 @@
             name: { value: '_DEFAULT_' },
             project: {
                 value: '',
-                validate: function (v, opt) {
+                validate (v, opt) {
                     if (this.broadcast === 'false' || this.broadcast === false) {
                         return true // don't need to validate project id if we are only receiving messages sent to this instance
                     }
@@ -680,20 +680,20 @@
         outputs: 1,
         icon: 'ff-logo.svg',
         paletteLabel: 'project in',
-        outputLabels: function (i) {
+        outputLabels (i) {
             return this.name || 'link in'
         },
         // showLabel: false,
-        label: function () {
+        label () {
             return this.name || topicLabel(this) || 'link in'
         },
-        labelStyle: function () {
+        labelStyle () {
             return this.name ? 'node_label_italic' : ''
         },
-        oneditprepare: function () {
+        oneditprepare () {
             onEditPrepare(this, 'project link in')
         },
-        oneditsave: function () {
+        oneditsave () {
             onEditSave(this)
         },
         onadd: onAdd
@@ -711,7 +711,7 @@
             targetValue: { value: '', validate: isValidTargetValue },
             project: {
                 value: '',
-                validate: function (v, opt) {
+                validate (v, opt) {
                     if (this.broadcast === 'true' || this.broadcast === true || this.broadcast === BROADCAST_APPLICATION) {
                         return true // don't need to validate project id if we are broadcasting to all
                     }
@@ -728,7 +728,7 @@
         align: 'right',
         inputs: 1,
         outputs: 0,
-        icon: function () {
+        icon () {
             if (this.mode === 'return') {
                 return 'ff-logo.svg'
             } else {
@@ -736,17 +736,17 @@
             }
         },
         paletteLabel: 'project out',
-        inputLabels: function (i) {
+        inputLabels (i) {
             return this.name || (this.mode === 'return' ? 'link return' : 'link out')
         },
         // showLabel: false,
-        label: function () {
+        label () {
             return this.name || (this.mode === 'return' ? 'link return' : topicLabel(this)) || 'link out'
         },
-        labelStyle: function () {
+        labelStyle () {
             return this.name ? 'node_label_italic' : ''
         },
-        oneditprepare: function () {
+        oneditprepare () {
             onEditPrepare(this, 'project link out')
             $('#node-input-mode').on('change', function () {
                 $('.node-input-link-rows').toggle(this.value === 'link')
@@ -755,7 +755,7 @@
                 $('#node-input-mode').val('link').trigger('change')
             }
         },
-        oneditsave: function () {
+        oneditsave () {
             onEditSave(this)
         },
         onadd: onAdd
@@ -781,19 +781,19 @@
         outputs: 1,
         icon: 'ff-logo.svg',
         paletteLabel: 'project call',
-        inputLabels: function (i) {
+        inputLabels (i) {
             return this.name || 'link call'
         },
-        label: function () {
+        label () {
             return this.name || topicLabel(this) || 'link call'
         },
-        labelStyle: function () {
+        labelStyle () {
             return this.name ? 'node_label_italic' : ''
         },
-        oneditprepare: function () {
+        oneditprepare () {
             onEditPrepare(this, 'project link call')
         },
-        oneditsave: function () {
+        oneditsave () {
             onEditSave(this)
         }
     })
