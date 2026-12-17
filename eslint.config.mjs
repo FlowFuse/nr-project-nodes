@@ -52,7 +52,7 @@ export default [
             'no-only-tests': noOnlyTests
         },
         rules: {
-            'object-shorthand': ['error'],
+            'object-shorthand': ['error', 'always'],
             'no-console': ['error', { allow: ['debug', 'info', 'warn', 'error'] }],
             'camelcase': 'off',
             'eqeqeq': 'error',

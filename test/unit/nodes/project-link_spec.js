@@ -65,7 +65,7 @@ describe('project-link node', function () {
                 trace: sinon.fake(() => { console.trace(...arguments) }) // eslint-disable-line no-console
             },
             nodes: {
-                createNode: function (node, config) {
+                createNode (node, config) {
                     return node
                 },
                 // RED.nodes.registerType('project link in', ProjectLinkInNode, {
