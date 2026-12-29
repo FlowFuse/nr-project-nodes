@@ -109,6 +109,25 @@ describe('project-link node', function () {
         }
     }
 
+    describe('loading', function () {
+        const expectedError = 'Project Link nodes cannot be loaded: they require a FlowFuse EE environment and a team tier that includes the Project Link feature'
+
+        it('should throw an error when flowforge settings are missing', function () {
+            should(() => projectLinkPackage({ settings: {} })).throw(expectedError)
+        })
+
+        it('should throw an error when projectLink settings are missing', function () {
+            should(() => projectLinkPackage({
+                settings: {
+                    flowforge: {
+                        projectID: PROJECT_ID,
+                        teamID: TEAM_ID
+                    }
+                }
+            })).throw(expectedError)
+        })
+    })
+
     describe('proxy', function () {
         afterEach(function () {
             sinon.restore()

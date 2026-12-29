@@ -8,8 +8,8 @@ used to send and receive messages between different Node-RED instances and devic
 
 Whilst these nodes are published under the Apache-2.0 license, they can only be
 used with an instance of the FlowFuse platform with an active EE license applied.
-If you try to install these nodes in an Non FlowFuse EE platform you will see the following error in your Node-RED log:
-`Error: Project Link nodes cannot be loaded outside of FlowFuse EE environment`
+If you try to install these nodes outside a FlowFuse EE environment, or your team tier does not include the Project Link feature, you will see the following error in your Node-RED log:
+`Error: Project Link nodes cannot be loaded: they require a FlowFuse EE environment and a team tier that includes the Project Link feature`
 This can be safely ignored.
 
 ### Prerequisites
